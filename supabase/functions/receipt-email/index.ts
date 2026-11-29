@@ -32,11 +32,11 @@ serve(async req=>{
   if(worker&&b.action==='sync'){const pref=await admin.from('finance_email_connections').select('auto_sync').eq('owner_id',owner).single();if(pref.error||!pref.data.auto_sync)throw Error('Email automatic syncing is off.');}
   if(b.action==='status'){
    await admin.from('finance_email_receipts').delete().eq('owner_id',owner).lt('expires_at',new Date().toISOString());
-   const c=await admin.from('finance_email_connections').select('mailbox,auto_sync,last_synced_at,sync_cursor,window_days').eq('owner_id',owner).maybeSingle();
+   const c=await admin.from('finance_email_connections').select('mailbox,auto_sync,last_synced_at,sync_cursor,window_days,completed_through,completed_window_days').eq('owner_id',owner).maybeSingle();
    const offset=Number(b.offset||0);if(!Number.isInteger(offset)||offset<0||offset>5000)throw Error('Choose a valid receipt page.');
    const rows=await admin.from('finance_email_receipts').select('id,subject,sender,sent_at,created_at',{count:'exact'}).eq('owner_id',owner).eq('dismissed',false).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+49);
    if(c.error||rows.error)throw Error('Email settings could not be loaded.');
-   return reply({configured:ready(),callback:callback(),connection:c.data?{mailbox:c.data.mailbox,autoSync:c.data.auto_sync,lastSync:c.data.last_synced_at,hasMore:!!c.data.sync_cursor,windowDays:c.data.window_days}:null,receipts:rows.data||[],total:rows.count||0});
+   return reply({configured:ready(),callback:callback(),connection:c.data?{mailbox:c.data.mailbox,autoSync:c.data.auto_sync,lastSync:c.data.last_synced_at,hasMore:!!c.data.sync_cursor,windowDays:c.data.window_days,completedThrough:c.data.completed_through,onboardingComplete:!!c.data.completed_through}:null,receipts:rows.data||[],total:rows.count||0});
   }
   if(b.action==='exchange'){
    if(!ready()||typeof b.code!=='string'||!b.code||b.code.length>5000||typeof b.state!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(b.state))throw Error('Gmail authorization was incomplete. Connect again.');
@@ -94,7 +94,7 @@ serve(async req=>{
   }
   if(b.action!=='sync')return reply({error:'Unknown email action.'},400);
   if(!ready())throw Error('Gmail is not configured.');
-  const days=Number(b.days||90),reserved=await admin.rpc('finance_email_begin_sync',{_owner:owner,_query:receiptQuery(days),_window:days,_fresh:b.fresh===true});
+  const days=Number(b.days||1095),reserved=await admin.rpc('finance_email_begin_sync',{_owner:owner,_query:receiptQuery(days),_window:days,_fresh:b.fresh===true});
   if(reserved.error)throw Error('A receipt sync is already running, or the inbox needs reconnecting.');
   const c=reserved.data;lease=c.lease;
   const d=await token({refresh_token:await crypt(c.credential,owner,'gmail',true),grant_type:'refresh_token'});

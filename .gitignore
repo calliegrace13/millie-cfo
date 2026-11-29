@@ -34,3 +34,7 @@ supabase/.temp/
 *.tar
 *.tar.gz
 *.zip
+
+.validation-pg/
+.validation-pg.log
+.validation-context.sql

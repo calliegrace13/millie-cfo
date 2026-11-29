@@ -10,7 +10,7 @@ export function calendarEvidence(raw:any,calendar='primary',zone='America/New_Yo
  const starts_on=start||day(raw.start?.dateTime||raw.start,zone),ends_on=end?minusDay(end):day(raw.end?.dateTime||raw.end,zone);
  if(!/^\d{4}-\d{2}-\d{2}$/.test(starts_on)||!/^\d{4}-\d{2}-\d{2}$/.test(ends_on)||ends_on<starts_on)return null;
  const route=/\bfrom ([A-Z]{3}) to ([A-Z]{3})\b/.exec(title);
- return {source_calendar:calendar,event_id:String(raw.id).slice(0,300),title:title.slice(0,200),location:String(raw.location||'').slice(0,300),starts_on,ends_on,kind:/flight/i.test(title)?'flight':/hotel|stay|airbnb/i.test(title)?'stay':/trip|vacation/i.test(title)?'trip':'reservation',origin:route?.[1]||'',destination:route?.[2]||'',updated:String(raw.updated||'')};
+ return {recurring_event_id:String(raw.recurringEventId||'').slice(0,300),source_calendar:calendar,event_id:String(raw.id).slice(0,300),title:title.slice(0,200),location:String(raw.location||'').slice(0,300),starts_on,ends_on,kind:/flight/i.test(title)?'flight':/hotel|stay|airbnb/i.test(title)?'stay':/trip|vacation/i.test(title)?'trip':'reservation',origin:route?.[1]||'',destination:route?.[2]||'',updated:String(raw.updated||'')};
 }
 export function calendarTrips(events:any[]){
  const home=new Set(['JFK','LGA','EWR']);const trips:any[]=[];

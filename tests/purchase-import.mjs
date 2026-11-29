@@ -1,0 +1,13 @@
+import fs from 'node:fs';import assert from 'node:assert/strict';import ts from '../node_modules/typescript/lib/typescript.js';
+const source=fs.readFileSync('src/lib/purchase-import.ts','utf8');
+const {purchaseSources}=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ES2022}}).outputText).toString('base64'));
+const csv='order_id,date,currency,total,items\n123,2026-11-20,USD,29.95,"Book, pen"';
+assert.match(purchaseSources(csv)[0].text,/Book, pen/);assert.match(purchaseSources(csv)[0].text,/unverified/);
+assert.throws(()=>purchaseSources(csv+'\n123,2026-11-20,USD,29.95,Book'),/Duplicate/);
+assert.throws(()=>purchaseSources(csv.replace('2026-11-20','2026-02-30')),/Check order/);
+assert.throws(()=>purchaseSources(csv.replace('29.95','-29.95')),/Check order/);
+assert.throws(()=>purchaseSources(csv.replace('USD','US')),/Check order/);
+assert.throws(()=>purchaseSources(csv.replace('"Book, pen"','"broken')),/unclosed/);
+assert.throws(()=>purchaseSources('x,y\n1,2'),/template/);
+assert.equal(purchaseSources(csv.replace('Book, pen','Book ""quoted""'))[0].text.includes('Book "quoted"'),true);
+console.log('PASS order preview evidence, CSV quoting, invalid dates/currency/totals and duplicate rejection.');

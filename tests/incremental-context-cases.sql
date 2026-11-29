@@ -1,0 +1,33 @@
+insert into auth.users values('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002');
+insert into finance_email_connections(owner_id,mailbox,credential) values('00000000-0000-0000-0000-000000000001','fixture@example.invalid','fixture');
+do $$declare c jsonb;stamp timestamptz;u uuid:='00000000-0000-0000-0000-000000000001';begin
+ c:=finance_email_begin_sync(u,'after:1 subject:receipt',1095,true);
+ if c->>'sync_query'<>'after:1 subject:receipt' then raise exception 'Initial backfill changed';end if;
+ stamp:=(c->>'sync_started_at')::timestamptz;
+ update finance_email_connections set last_synced_at=clock_timestamp(),sync_cursor='page2',lease=null,lease_until=null where owner_id=u;
+ if exists(select 1 from finance_email_connections where completed_through is not null) then raise exception 'Partial page advanced completion';end if;
+ c:=finance_email_begin_sync(u,'after:999 subject:receipt',1095,true);
+ if c->>'sync_cursor'<>'page2' or c->>'sync_query'<>'after:1 subject:receipt' then raise exception 'Fresh flag discarded onboarding page';end if;
+ update finance_email_connections set last_synced_at=clock_timestamp(),sync_cursor=null,lease=null,lease_until=null where owner_id=u;
+ if not exists(select 1 from finance_email_connections where completed_through=stamp and completed_window_days=1095) then raise exception 'Final page did not checkpoint start time';end if;
+ c:=finance_email_begin_sync(u,'after:1 subject:receipt',1095,true);
+ if c->>'sync_query'='after:1 subject:receipt' then raise exception 'Incremental search reread full backfill';end if;
+ update finance_email_connections set lease=null,lease_until=null where owner_id=u;
+ c:=finance_email_begin_sync(u,'after:2 subject:receipt',365,true);
+ if c->>'sync_query'<>'after:2 subject:receipt' then raise exception 'Changed coverage did not backfill';end if;
+ update finance_email_connections set mailbox='changed@example.invalid' where owner_id=u;
+ if exists(select 1 from finance_email_connections where owner_id=u and (completed_through is not null or completed_window_days is not null or sync_started_at is not null)) then raise exception 'New mailbox reused old progress';end if;
+end;$$;
+insert into finance_autopilot_work(owner_id,status,payload) values('00000000-0000-0000-0000-000000000001','running','{"module":"transactions","task":"categories"}');
+update finance_autopilot_work set status='failed',summary='Needs explicit retry';
+update finance_autopilot_work set payload=payload||'{"internal":"change"}';
+do $$begin if (select count(*) from finance_activity_events)<>2 then raise exception 'Audit transitions missing or duplicated';end if;end;$$;
+set role authenticated;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000002',false);
+do $$begin if exists(select 1 from finance_activity_events) then raise exception 'Cross-owner audit leak';end if;end;$$;
+select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',false);
+do $$begin
+ if (select count(*) from finance_activity_events)<>2 then raise exception 'Owner could not read audit';end if;
+ begin insert into finance_activity_events(owner_id,work_id,action,status,summary) values('00000000-0000-0000-0000-000000000001',gen_random_uuid(),'forged','done','forged');raise exception 'Owner forged audit';exception when insufficient_privilege then null;end;
+end;$$;
+reset role;

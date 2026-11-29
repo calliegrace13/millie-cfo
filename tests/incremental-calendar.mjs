@@ -1,0 +1,28 @@
+import fs from 'node:fs';import assert from 'node:assert/strict';import ts from '../node_modules/typescript/lib/typescript.js';import {edgeModule} from './helpers/edge-module.mjs';
+const {protectAIKey}=await import(edgeModule('_shared/ai-vault.ts'));
+const secret=Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
+const env={SUPABASE_URL:'https://fixture.invalid',SUPABASE_ANON_KEY:'fixture',SUPABASE_SERVICE_ROLE_KEY:'fixture',MILLIE_ALLOWED_ORIGINS:'https://millie.invalid',AI_CREDENTIAL_ENCRYPTION_KEY:secret};
+globalThis.Deno={env:{get:k=>env[k]}};
+const credential=await protectAIKey(secret,'fixture-refresh','owner','email:calendar');
+let connection={credential,auto_sync:true},cached=[],changes=[],queries=[],imported=null,checkpoint=null,more=false,instances=[];
+const evidence=(id,title='Hotel stay')=>({source_calendar:'primary',event_id:id,title,location:'',starts_on:'2026-11-01',ends_on:'2026-11-03',kind:'stay',origin:'',destination:'',updated:''});
+const db={auth:{getUser:async()=>({data:{user:{id:'owner'}}})},rpc:async(name,args)=>{if(name==='finance_calendar_begin')return {data:connection};if(name==='finance_calendar_import'){imported=args;return {data:{events:args._events.length}};}return {data:{}};},from:table=>{
+ let value=null;const chain={select:()=>chain,eq:()=>chain,order:()=>chain,range:async(a,b)=>({data:cached.slice(a,b+1).map(payload=>({payload}))}),update:v=>{value=v;return chain;},then:resolve=>{if(value?.completed_through)checkpoint=value;resolve({data:[{owner_id:'owner'}]});}};return chain;
+}};
+globalThis.__createClient=()=>db;globalThis.__serve=h=>globalThis.__handler=h;
+globalThis.fetch=async url=>{if(String(url).includes('oauth2'))return Response.json({access_token:'fixture'});queries.push(new URL(url));if(new URL(url).pathname.endsWith('/instances'))return Response.json({items:instances});return Response.json({items:changes,nextPageToken:more?'next':undefined});};
+let source=fs.readFileSync('supabase/functions/calendar-context/index.ts','utf8').replace(/import \{serve\}[^\n]+\n/,'const serve=globalThis.__serve;\n').replace(/import \{createClient\}[^\n]+\n/,'const createClient=globalThis.__createClient;\n');
+source=source.replace(/from ['"]\.\.\/_shared\/([^'"]+)['"]/g,(_,name)=>'from '+JSON.stringify(edgeModule('_shared/'+name)));
+await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64'));
+const run=()=>globalThis.__handler(new Request('https://fixture.invalid',{method:'POST',headers:{origin:'https://millie.invalid'},body:'{"action":"sync"}'}));
+changes=[{id:'initial',summary:'Hotel stay',start:{date:'2026-11-01'},end:{date:'2026-11-04'}}];
+assert.equal((await run()).status,200);assert(queries[0].searchParams.has('timeMin'));assert(!queries[0].searchParams.has('updatedMin'));assert.equal(imported._events.length,1);
+connection={...connection,...checkpoint};cached=[evidence('keep'),evidence('cancel'),evidence('rename'),evidence('move')];queries=[];
+changes=[{id:'cancel',status:'cancelled'},{id:'rename',summary:'Lunch',start:{date:'2026-11-01'},end:{date:'2026-11-02'}},{id:'move',summary:'Hotel stay',start:{date:'2040-01-01'},end:{date:'2040-01-02'}}];
+assert.equal((await run()).status,200);assert(queries[0].searchParams.has('updatedMin'));assert(!queries[0].searchParams.has('timeMin'),'Moved/cancelled events must not be excluded by date bounds');assert.equal(queries[0].searchParams.get('showDeleted'),'true');assert.deepEqual(imported._events.map(e=>e.event_id),['keep']);
+cached=[{...evidence('series_old'),recurring_event_id:'series'},evidence('keep')];
+changes=[{id:'series',summary:'Hotel stay',recurrence:['RRULE:FREQ=MONTHLY']}];instances=[{id:'series_new',recurringEventId:'series',summary:'Hotel stay',start:{date:'2026-11-01'},end:{date:'2026-11-04'}}];queries=[];
+assert.equal((await run()).status,200);assert.equal(queries[0].searchParams.get('singleEvents'),'false');assert(queries.find(q=>q.pathname.endsWith('/instances')).searchParams.has('timeMax'));assert.deepEqual(imported._events.map(e=>e.event_id),['keep','series_new']);
+cached=[{...evidence('series_new'),recurring_event_id:'series'}];changes=[{id:'series',status:'cancelled'}];assert.equal((await run()).status,200);assert.equal(imported._events.length,0,'Cancelled recurring master removes cached instances');
+checkpoint=null;imported=null;more=true;assert.equal((await run()).status,400);assert.equal(imported,null);assert.equal(checkpoint,null,'Incomplete pagination must not advance checkpoint');
+console.log('PASS actual calendar endpoint onboarding, incremental query, unchanged evidence, cancellation/rename/out-of-window removal and pagination failure checkpoint safety.');
