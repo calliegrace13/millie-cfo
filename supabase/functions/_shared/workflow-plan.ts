@@ -58,7 +58,13 @@ export function workflowPlan(x:any){
  // Give each area a turn before draining the next receipt/category batch. Saved
  // answers take precedence; the scheduler and budgets still execute one step.
  const last=(o:any)=>Math.max(0,...x.work.filter((w:any)=>w.status==='done'&&w.payload?.module===o.module&&w.payload?.task===o.task&&w.kind===o.kind).map((w:any)=>Date.parse(w.updated_at||w.created_at)||0));
- core.options.sort((a,b)=>Number(['answer','resolve'].includes(b.kind))-Number(['answer','resolve'].includes(a.kind))||last(a)-last(b));
+ const priority=(option:any)=>{
+  if(['answer','resolve'].includes(option.kind))return 0;
+  if(x.budgetMode==='economy'&&['sync','receipts','categories','timing'].includes(option.kind))return 1;
+  if(x.budgetMode==='credit_utilization'&&['close','review'].includes(option.kind))return 1;
+  return 2;
+ };
+ core.options.sort((a,b)=>priority(a)-priority(b)||last(a)-last(b));
  for(const w of failed)core.attention.push({title:`A saved ${w.kind} task needs review. Other independent checks can continue.`,href:'/#automatic-work'});
  core.attention=core.attention.slice(0,30);
  return core;

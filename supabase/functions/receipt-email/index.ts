@@ -94,7 +94,7 @@ serve(async req=>{
   }
   if(b.action!=='sync')return reply({error:'Unknown email action.'},400);
   if(!ready())throw Error('Gmail is not configured.');
-  const days=Number(b.days||1095),reserved=await admin.rpc('finance_email_begin_sync',{_owner:owner,_query:receiptQuery(days),_window:days,_fresh:b.fresh===true});
+  const days=typeof b.days==='number'?b.days:Number(b.days||1095),reserved=await admin.rpc('finance_email_begin_sync',{_owner:owner,_query:receiptQuery(days),_window:days,_fresh:b.fresh===true});
   if(reserved.error)throw Error('A receipt sync is already running, or the inbox needs reconnecting.');
   const c=reserved.data;lease=c.lease;
   const d=await token({refresh_token:await crypt(c.credential,owner,'gmail',true),grant_type:'refresh_token'});

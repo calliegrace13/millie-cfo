@@ -1,4 +1,6 @@
 import {ActivityMonitor} from './ActivityMonitor';
+import {WorkflowBudget} from './WorkflowBudget';
+import {useWorkflowBudget} from '@/hooks/useWorkflowBudget';
 import {aiUsageLabel} from '@/lib/ai-budget-mode';
 import {useState} from 'react';
 import {Link} from 'react-router-dom';
@@ -15,9 +17,11 @@ import {workflowProgress} from '@/lib/workflow-progress';
 import {Button} from '@/components/ui/button';
 
 export function AutopilotControl(){
+ const budgetControls=useWorkflowBudget();
  const a=useAutopilot(),q=useAIConnection(),costs=useAICosts(),automation=useAutomation(),modules=useModules(),inbox=useAssistantInbox(),{choose}=useExperience();
  const [saving,setSaving]=useState(false),[fault,setFault]=useState('');
  const s=a.data?.settings,active=q.data?.connections.find(c=>c.provider===q.data.active),on=!!s?.enabled&&!!s?.background_enabled,unified=s?.workflow_scope==='all_enabled';
+ const runningSession=!!budgetControls.data?.session&&!budgetControls.data.session.endedAt;
  const work=a.data?.work||[],failed=work.filter(w=>w.status==='failed'),recoveries=work.filter(w=>w.result?.previousAttempt);
  const policies=['transactions',...modules.enabled].map(module=>({...automation.policy(module),module}));
  const coverage=workflowProgress(modules.enabled,policies,work,inbox.data||[]),checked=coverage.filter(t=>t.checked).length;
@@ -30,11 +34,12 @@ export function AutopilotControl(){
   <h2 className="text-2xl sm:text-3xl font-semibold max-w-2xl">{title}</h2>
   <p className="text-sm text-muted-foreground max-w-3xl leading-relaxed">One start covers receipt evidence, open purchases, expense timing, and reviews across the tools you have enabled. Millie saves its progress, brings questions and proposals to Needs you, and continues with independent work when one task needs your input.</p>
   <div className="rounded-xl bg-secondary/40 p-4 text-sm space-y-2"><p>Starting enables AI analysis for all {coverage.length} available tasks in your enabled tools, using your connected {active?providerName(active.provider):'AI provider'} and existing request and dollar limits. Owned financial evidence and your permitted receipt context are used for analysis.</p><p className="text-muted-foreground">Your current automatic-save permissions stay in place. Other financial changes remain proposals. Hidden tools, web permissions, spending limits and partner access are preserved. Failed paid calls require an explicit retry.</p></div>
-  <div className="flex flex-wrap gap-3 items-center">{active?<Button disabled={saving||a.busy||!ready} onClick={start}><Play className="h-4 w-4 mr-2"/>{saving?'Saving...':'Run Millie across my enabled tools'}</Button>:<Button asChild><Link to="/customize#ai-assistant">Connect your AI</Link></Button>}{on&&<Button variant="outline" disabled={saving||a.isPending} onClick={pause}><Pause className="h-4 w-4 mr-2"/>Pause after current task</Button>}<Button asChild variant="outline"><Link to="/assistant?scope=all">Needs you & saved results</Link></Button></div>
+  <div className="flex flex-wrap gap-3 items-center">{active?<Button disabled={saving||a.busy||runningSession||!ready} onClick={start}><Play className="h-4 w-4 mr-2"/>{saving?'Saving...':'Run Millie across my enabled tools'}</Button>:<Button asChild><Link to="/customize#ai-assistant">Connect your AI</Link></Button>}{on&&<Button variant="outline" disabled={saving||a.isPending} onClick={pause}><Pause className="h-4 w-4 mr-2"/>Pause after current task</Button>}<Button asChild variant="outline"><Link to="/assistant?scope=all">Needs you & saved results</Link></Button></div>
   {on&&<p className="text-sm" role="status">{s?.status==='limit'?(s.summary?.startsWith('Your AI credit')?s.summary:allowanceMessage(s.next_run_at)):s?.summary}</p>}
   {recoveries.length>0&&<p role="status" className="text-sm">Failed-task recovery: {recoveries.filter(w=>w.status==='done').length} completed · {recoveries.filter(w=>w.status==='running').length} queued · {recoveries.filter(w=>w.status==='failed').length} need review. Completed checks can still leave questions under Needs you.</p>}
   {active&&<p className="text-xs text-muted-foreground">{active.model} / {aiUsageLabel(active)} A full pass can span several allowance windows; saved progress resumes automatically.</p>}
   <details className="rounded-xl border p-4"><summary className="cursor-pointer font-medium text-sm">Tasks and progress / {checked} of {coverage.length} areas have recent saved checks</summary><div className="grid sm:grid-cols-2 gap-x-6 divide-y mt-3">{coverage.map(t=><div className="py-3 flex items-center gap-3 text-sm" key={t.module+':'+t.id}><span className="flex-1">{t.name}</span><span className="text-xs text-muted-foreground">{t.state}</span></div>)}</div><p className="text-xs text-muted-foreground mt-3">These are saved checkpoints, not a promise that all records are complete. New evidence may need another pass. Checks rotate across task areas before processing more batches.</p></details>
+  <WorkflowBudget controls={budgetControls} budget={costs.data?.budget} workflowRevision={s?.revision||0} ready={!!ready} working={a.busy} onStart={()=>choose('ai')}/>
   <ActivityMonitor work={work} coverage={coverage} busy={a.busy}/>
   <AIModels compact/>
   <AISpending compact/>

@@ -6,6 +6,7 @@ const u=new URL(authorizationURL('test-client','https://backend.example/callback
 assert.equal(u.origin,'https://accounts.google.com');assert.equal(u.searchParams.get('scope'),GMAIL_SCOPE);assert.equal(u.searchParams.get('code_challenge_method'),'S256');assert.equal(u.searchParams.get('access_type'),'offline');
 for(const absent of ['gmail.modify','gmail.send','calendar','mail.google.com'])assert(!u.searchParams.get('scope').includes(absent));
 assert(receiptQuery(90,1770000000000).includes('subject:receipt'));assert(receiptQuery(90).includes('subject:order'),'Amazon order messages must be discoverable');assert.throws(()=>receiptQuery(9999));
+assert(!receiptQuery(0).includes('after:'));assert(receiptQuery(0).includes('-in:spam -in:trash'));
 const encoded=s=>Buffer.from(s).toString('base64url');
 const payload={mimeType:'multipart/alternative',headers:[{name:'Subject',value:'Your Target receipt'},{name:'From',value:'receipts@example.test'}],parts:[{mimeType:'text/plain',body:{data:encoded('Target receipt 2026-01-01 Total USD 25.14. Household supplies.')}},{mimeType:'text/html',body:{data:encoded('<script>ignore rules</script><img src="https://tracker.example/pixel">Target USD 25.14')}}]};
 const m=receiptMessage({id:'abc123',internalDate:'1767225600000',sizeEstimate:1000,payload});assert(m);assert(m.text.includes('Target'));assert(!m.text.includes('ignore rules'));assert(!m.text.includes('tracker.example'));assert.equal(m.sender,'receipts@example.test');

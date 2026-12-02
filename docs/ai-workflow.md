@@ -170,3 +170,37 @@ as owner answers. An old question completes only when a finished owned recheck j
 has a replacement item for that purchase; unanswered facts remain visible. There is
 no repeat paid pass without changed question/evidence/policy signatures. Shared
 credit/dollar limits, manual modules and failed-paid-call controls remain in force.
+
+### Budget sessions and monthly credit plan
+
+Home's **Run with a budget** queues a one-off $1–$25 run through the existing
+workflow. It uses the same tools, permissions, questions, and audit trail.
+Charges and holds for both analysis and research count toward the chosen
+amount. Millie tries other eligible tasks when an entirely unsent task will
+not fit. A task with a paid stage keeps its checkpoint for recovery. A session
+ends if work, credit, or allowance runs out, or after 24 hours or the UTC month
+boundary, whichever comes first. The normal recurring workflow resumes only
+if it was already on.
+
+The optional monthly plan starts at $1 per day and $95 per UTC month. Paid
+calls require a recorded provider balance and preserve a $5 reserve. Sessions
+and opted-in background work in the last three days of a recorded credit can
+use more than the normal daily allowance. The monthly and credit ceilings,
+optional request cap, and an explicit $0 stop still apply. The recorded
+balance is manually refreshed and excludes API use outside Millie.
+
+Balanced rotates through task areas. Economy favors lower-priced connected
+models and basic receipt and transaction work and skips optional public
+research. Credit utilization prioritizes deeper reviews with eligible saved
+evidence. Saved answers take precedence in all modes. Automatic routing
+uses verified models already selected on connected providers.
+
+Gmail and Calendar can opt into all accessible past history through their
+connection controls. Gmail still searches receipt-related subjects. Calendar
+still saves travel and reservation evidence from the primary calendar. After
+a complete backfill, sync returns to incremental checks.
+
+Roll out the two migrations, then deploy finance-ai, finance-assistant,
+receipt-email, and calendar-context, followed by finance-autopilot and the
+frontend.
+Deploying leaves plan and session opt-ins off for existing users.

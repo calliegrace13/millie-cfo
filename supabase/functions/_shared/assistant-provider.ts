@@ -5,15 +5,21 @@ export async function digest(value:unknown){return [...new Uint8Array(await cryp
 export async function stageId(id:string,stage:string){const s=await digest([id,stage]);return `${s.slice(0,8)}-${s.slice(8,12)}-4${s.slice(13,16)}-8${s.slice(17,20)}-${s.slice(20,32)}`;}
 const safeURL=(value:string)=>{try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password?u.href:null;}catch{return null;}};
 // Shared quota, private credentials, immutable replay IDs; no automatic retry.
-export async function assistantInference(admin:any,args:{owner:string;requestId:string;provider:string;model:string;input:string;instructions:string;schema?:any;research?:boolean;hash?:string;receiptKeys?:string[];validate:(raw:any)=>any;beforeSend?:()=>Promise<void>}){
- const hash=args.hash||await digest({version:1,...args,validate:undefined,beforeSend:undefined});
+export async function assistantInference(admin:any,args:{owner:string;requestId:string;provider:string;model:string;input:string;instructions:string;schema?:any;research?:boolean;hash?:string;receiptKeys?:string[];workerLease?:string;validate:(raw:any)=>any;beforeSend?:()=>Promise<void>}){
+ const hash=args.hash||await digest({version:1,...args,validate:undefined,beforeSend:undefined,workerLease:undefined});
  const payload:any=args.provider==='openai'?{model:args.model,store:false,max_output_tokens:6000,instructions:args.instructions,input:args.input}:{model:args.model,max_tokens:6000,system:args.instructions,messages:[{role:'user',content:args.input}]};
  if(args.provider==='openai'&&args.model==='gpt-6.1-sol')payload.reasoning={effort:'low'};
  if(args.research){if(args.provider==='openai'){payload.tools=[{type:'web_search',search_context_size:'low'}];payload.max_tool_calls=2;}else payload.tools=[{type:'web_search_20250305',name:'web_search',max_uses:2}];}
  else if(args.provider==='openai')payload.text={format:{type:'json_schema',name:'module_work',strict:true,schema:args.schema}};
  else payload.output_config={format:{type:'json_schema',schema:args.schema}};
  const cache=await digest({version:2,payload});
- const r=await admin.rpc(args.receiptKeys?'finance_reserve_receipt_sources':'finance_ai_reserve',{...(args.receiptKeys?{_keys:args.receiptKeys}:{}),_owner:args.owner,_request:args.requestId,_hash:hash,_cache:cache,_bytes:requestBytes(payload),_output:6000,_research:!!args.research,_provider:args.provider,_model:args.model});if(r.error)throw Error(r.error.message);
+ const reservation=args.receiptKeys?'finance_reserve_receipt_sources':'finance_ai_reserve';
+ const r=await admin.rpc(args.workerLease?reservation+'_budgeted':reservation,{
+  ...(args.receiptKeys?{_keys:args.receiptKeys}:{}),...(args.workerLease?{_lease:args.workerLease}:{}),
+  _owner:args.owner,_request:args.requestId,_hash:hash,_cache:cache,_bytes:requestBytes(payload),_output:6000,
+  _research:!!args.research,_provider:args.provider,_model:args.model,
+ });
+ if(r.error)throw Error(r.error.message);
  const job=r.data;if(job.status==='succeeded')return job.result;
  const recovering=job.status==='failed'&&typeof job.responseCipher==='string';
  if(job.status!=='new'&&!recovering)throw Error(job.status==='running'?'An analysis is still running. Resume the same run shortly.':'This analysis failed without a saved provider response. A new paid attempt requires your explicit retry.');
@@ -27,7 +33,7 @@ export async function assistantInference(admin:any,args:{owner:string;requestId:
    output=JSON.parse(await protectAIKey(secret,job.responseCipher,args.owner,'response:'+job.id,true));
   }else{
    const key=await protectAIKey(secret,job.credential,args.owner,job.provider,true);
-   const sent=await admin.rpc('finance_ai_mark_sent',{_owner:args.owner,_run:job.id});if(sent.error)throw Error(sent.error.message);
+   const sent=await admin.rpc(args.workerLease?'finance_ai_mark_workflow_sent':'finance_ai_mark_sent',{_owner:args.owner,_run:job.id,...(args.workerLease?{_lease:args.workerLease}:{})});if(sent.error)throw Error(sent.error.message);
    let response:Response;
    try{response=await fetch(job.provider==='openai'?'https://api.openai.com/v1/responses':'https://api.anthropic.com/v1/messages',{method:'POST',headers:{'Content-Type':'application/json',...(job.provider==='openai'?{Authorization:'Bearer '+key}:{'x-api-key':key,'anthropic-version':'2023-06-01'})},body:JSON.stringify(payload),signal:AbortSignal.timeout(120000)});}
    catch(e){throw Error((e as Error)?.name==='TimeoutError'||(e as Error)?.name==='AbortError'?'Provider request timed out. Its maximum charge stays reserved; no automatic paid retry was made.':'Provider connection failed. Its maximum charge stays reserved; no automatic paid retry was made.');}
