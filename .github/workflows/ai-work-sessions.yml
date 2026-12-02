@@ -1,0 +1,41 @@
+name: AI work session checks
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/**'
+      - 'src/components/finance/**'
+      - 'tests/ai-work-session*'
+      - '.github/workflows/ai-work-sessions.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: millie_bank_test
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check:workflow
+      - run: node tests/ai-work-sessions.mjs
+        env:
+          PG_TEST_URL: postgresql://postgres@127.0.0.1:55439/millie_bank_test
+      - run: npm run build

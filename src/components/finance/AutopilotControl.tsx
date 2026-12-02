@@ -1,3 +1,4 @@
+import {AIWorkSessions} from './AIWorkSessions';
 import {ActivityMonitor} from './ActivityMonitor';
 import {aiUsageLabel} from '@/lib/ai-budget-mode';
 import {useState} from 'react';
@@ -35,6 +36,7 @@ export function AutopilotControl(){
   {recoveries.length>0&&<p role="status" className="text-sm">Failed-task recovery: {recoveries.filter(w=>w.status==='done').length} completed · {recoveries.filter(w=>w.status==='running').length} queued · {recoveries.filter(w=>w.status==='failed').length} need review. Completed checks can still leave questions under Needs you.</p>}
   {active&&<p className="text-xs text-muted-foreground">{active.model} / {aiUsageLabel(active)} A full pass can span several allowance windows; saved progress resumes automatically.</p>}
   <details className="rounded-xl border p-4"><summary className="cursor-pointer font-medium text-sm">Tasks and progress / {checked} of {coverage.length} areas have recent saved checks</summary><div className="grid sm:grid-cols-2 gap-x-6 divide-y mt-3">{coverage.map(t=><div className="py-3 flex items-center gap-3 text-sm" key={t.module+':'+t.id}><span className="flex-1">{t.name}</span><span className="text-xs text-muted-foreground">{t.state}</span></div>)}</div><p className="text-xs text-muted-foreground mt-3">These are saved checkpoints, not a promise that all records are complete. New evidence may need another pass. Checks rotate across task areas before processing more batches.</p></details>
+  <AIWorkSessions/>
   <ActivityMonitor work={work} coverage={coverage} busy={a.busy}/>
   <AIModels compact/>
   <AISpending compact/>
