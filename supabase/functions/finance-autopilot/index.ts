@@ -15,7 +15,7 @@ serve(async req=>{
  const headers={'Content-Type':'application/json','Cache-Control':'no-store','Vary':'Origin','Access-Control-Allow-Origin':allowed.includes(origin)?origin:'','Access-Control-Allow-Headers':'authorization,apikey,content-type,x-client-info','Access-Control-Allow-Methods':'POST,OPTIONS'};
  const reply=(v:unknown,status=200)=>new Response(JSON.stringify(v),{headers,status});
  if(origin&&!allowed.includes(origin))return reply({error:'Origin not allowed'},403);if(req.method==='OPTIONS')return reply({});if(req.method!=='POST')return reply({error:'Method not allowed'},405);
- let owner='',lease='',workId='';let admin:any;
+ let owner='',lease='',workId='',sessionId='';let admin:any;
  try{
   const raw=await req.text();if(raw.length>2000)throw Error('Request is too large.');const body=JSON.parse(raw);
   if(!['step','retry','retry-many','skip','recheck'].includes(body.action))throw Error('Choose an automatic work action.');
@@ -62,8 +62,28 @@ serve(async req=>{
   }
   // Old open tabs may still send ticks. Once opted in, only the scheduler executes.
   if(!background){const existing=await admin.from('finance_autopilot_settings').select('background_enabled,status,summary').eq('owner_id',owner).maybeSingle();if(existing.error)throw Error('Your automatic work settings could not load.');if(existing.data?.background_enabled)return reply({status:existing.data.status,summary:existing.data.summary});}
-  const begin=await admin.rpc('finance_autopilot_begin',{_owner:owner});if(begin.error)throw Error('Automatic work could not be locked.');if(!begin.data?.lease)return reply(begin.data);const settings=begin.data;lease=settings.lease;if(background)client=workerClient(admin,owner,lease);
-  const end=async(status:string,summary:string,attention:any[]=[])=>{const r=await admin.rpc('finance_autopilot_end',{_owner:owner,_lease:lease,_status:status,_summary:summary,_attention:attention});if(r.error)throw Error('Automatic work status could not be saved.');lease='';return reply({status,summary,attention});};
+  const begin=await admin.rpc(background?'finance_autopilot_begin_budgeted':'finance_autopilot_begin',{_owner:owner});
+  if(begin.error)throw Error('Automatic work could not be locked.');
+  if(!begin.data?.lease)return reply(begin.data);
+  const settings=begin.data;
+  lease=settings.lease;
+  sessionId=settings.sessionId||'';
+  if(background)client=workerClient(admin,owner,lease);
+  const finish=async(outcome:string,summary:string,attention:any[]=[])=>{
+   const r=await admin.rpc('finance_autopilot_finish_budget',{_owner:owner,_lease:lease,_outcome:outcome,_summary:summary,_attention:attention});
+   if(r.error)throw Error('Your budget session status could not be saved.');
+   lease='';
+   return reply({status:outcome,summary,attention});
+  };
+  const end=async(status:string,summary:string,attention:any[]=[])=>{
+   if(sessionId&&status==='idle')return finish('complete',summary,attention);
+   if(sessionId&&status==='needs_input')return finish('review',summary,attention);
+   if(sessionId&&status==='limit')return finish('allowance',summary,attention);
+   const r=await admin.rpc('finance_autopilot_end',{_owner:owner,_lease:lease,_status:status,_summary:summary,_attention:attention});
+   if(r.error)throw Error('Automatic work status could not be saved.');
+   lease='';
+   return reply({status,summary,attention});
+  };
   const tidy=await admin.rpc('finance_reconcile_inbox',{_owner:owner});if(tidy.error)throw Error('Your saved question queue could not be reconciled.');
   const status=await client.rpc('finance_ai_status');if(status.error)throw Error('Your AI budget could not be checked.');const connection=status.data?.connections?.find((c:any)=>c.provider===status.data.active);
   if(!connection)return end('needs_input','Connect an AI provider to continue.',[{title:'Connect your AI',href:'/customize#ai-assistant'}]);
@@ -90,7 +110,7 @@ serve(async req=>{
   const answerGroups=await rows('finance_question_answer_groups');
   const answerMemorySetting=await admin.from('finance_answer_memory_settings').select('enabled').eq('owner_id',owner).maybeSingle();if(answerMemorySetting.error)throw Error('Your answer memory settings could not load.');
   const answerMemories=answerMemorySetting.data?.enabled?await rows('finance_answer_memory_evidence'):[];
-  const plan=workflowPlan({workflowScope:settings.workflow_scope,owner,accounts,transactions,documents,plans,sharing,continuity,offsets,policies,modules,work,items,answerGroups,answerMemories,automaticAnswerMemory:answerMemorySetting.data?.enabled===true,emails,connection:mail,setupMissing,learningPolicies,budgets,cashSettings,moduleRecords,contextRecords,trips,tripLinks,calendarEvents,reconciliationEnabled:reconcileSetting?.enabled===true,now:Date.now()});
+  const plan=workflowPlan({workflowScope:settings.workflow_scope,budgetMode:settings.mode,owner,accounts,transactions,documents,plans,sharing,continuity,offsets,policies,modules,work,items,answerGroups,answerMemories,automaticAnswerMemory:answerMemorySetting.data?.enabled===true,emails,connection:mail,setupMissing,learningPolicies,budgets,cashSettings,moduleRecords,contextRecords,trips,tripLinks,calendarEvents,reconciliationEnabled:reconcileSetting?.enabled===true,now:Date.now()});
   const canReceipt=policies.some((p:any)=>p.module==='transactions'&&p.mode==='ai'&&p.tasks.includes('receipts'));
   const autoReceipt=canReceipt&&policies.some((p:any)=>p.module==='transactions'&&p.auto_tasks.includes('receipts'));
   // Reconcile saved receipt evidence against new bank imports without another AI call.
@@ -103,16 +123,19 @@ serve(async req=>{
   if(picks.length){await rpc('finance_ai_apply_receipts',{_purchases:picks.slice(0,50)});const savedIds=new Set(picks.slice(0,50).map(p=>p.expected.id));for(const i of items.filter((i:any)=>i.kind==='question'&&i.module==='transactions'&&i.task==='categories'&&i.status==='needs_input'&&!i.answer&&savedIds.has(i.payload?.transaction_id))){await client.rpc('finance_assistant_update',{_id:i.id,_expected:i.revision,_action:'done',_value:{}});}return end('working',`${Math.min(50,picks.length)} clear receipt matches saved without another AI request.`,plan.attention);}
   const incomplete=work.find((w:any)=>w.status==='running');
   let chosen:any=incomplete;
+  const deferred=new Set(work.filter((w:any)=>sessionId&&w.result?.budgetDeferredSession===sessionId)
+   .map((w:any)=>w.result.originalFingerprint));
   if(!chosen){
    if(!unified&&work.some((w:any)=>w.status==='failed'))return end('error','A task needs your attention before continuing. No automatic paid retry was made.',plan.attention);
    for(const candidate of plan.options){
     const policy=policies.find((p:any)=>p.module===candidate.module),checked=await workflowChecked(candidate,policy?.revision,connection.provider,connection.model,work,digest);
-    if(checked.checked)continue;
+    if(checked.checked||deferred.has(checked.fingerprint))continue;
     const fingerprint=checked.fingerprint;
     if(candidate.kind!=='sync'&&candidate.kind!=='receipts'&&connection.requestLimitEnabled!==false&&connection.used>=connection.requestLimit)return end('limit','Paused at your AI request limit. Work resumes when allowance becomes available.',plan.attention);
     const result=await admin.from('finance_autopilot_work').insert({owner_id:owner,fingerprint,kind:candidate.kind,payload:{...candidate,provider:connection.provider,model:connection.model}}).select('*').single();if(result.error)throw Error('This work is already being prepared. Refresh its status.');chosen=result.data;break;
    }
   }
+  if(!chosen&&deferred.size)return finish('budget','No remaining task fits this session’s available budget.',plan.attention);
   if(!chosen){const failed=work.filter((w:any)=>w.status==='failed');if(failed.length&&!unified)return end('error','A task needs your attention before any paid retry.',plan.attention);return end(failed.length||items.some((i:any)=>i.status==='needs_input')||plan.attention.some((x:any)=>!x.optional)?'needs_input':'idle','Current automatic checks are complete. Saved questions and proposals remain for you; this is not a certified close.',plan.attention);}
   workId=chosen.id;const step=chosen.payload;
   const attempt=await admin.from('finance_autopilot_work').update({attempts:(chosen.attempts||0)+1,updated_at:new Date().toISOString()}).eq('owner_id',owner).eq('id',chosen.id);if(attempt.error)throw Error('Your work checkpoint could not be saved.');
@@ -120,7 +143,7 @@ serve(async req=>{
   if(step.provider!==connection.provider||step.model!==connection.model)throw Error('Your provider changed. Leave this old task for manual review before continuing.');
   let result:any={},summary='';
   if(chosen.kind==='sync'){
-   result=await call('receipt-email',{action:'sync',days:mail?.window_days||90});summary=`Gmail checked: ${result.imported} new receipts saved.`;
+   result=await call('receipt-email',{action:'sync',days:mail?.window_days??1095});summary=`Gmail checked: ${result.imported} new receipts saved.`;
   }else if(chosen.kind==='receipts'){
    let receiptResult=chosen.result;
    if(!receiptResult?.receipts){
@@ -152,14 +175,33 @@ serve(async req=>{
    }
    result={receipts:receiptResult.receipts,issues:receiptResult.issues||[]};summary=`${step.receiptIds.length} receipt emails checked without repeating earlier analysis. ${result.issues.length} need receipt review.`;
   }else{
-   result=await call('finance-assistant',{action:'run',requestId:chosen.request_id,module:step.module,task:step.task,transactionIds:step.transactionIds,start:step.start,end:step.end,note:step.note||'',questionIds:step.questionIds,answerItems:step.answerItems,consent:true,provider:connection.provider,model:connection.model});summary=result.summary;
+   result=await call('finance-assistant',{action:'run',requestId:chosen.request_id,module:step.module,task:step.task,transactionIds:step.transactionIds,start:step.start,end:step.end,note:step.note||'',questionIds:step.questionIds,answerItems:step.answerItems,consent:true,provider:connection.provider,model:connection.model,economy:settings.mode==='economy'});summary=result.summary;
    for(const answered of step.answerItems||[]){const r=await client.rpc('finance_assistant_update',{_id:answered.id,_expected:answered.revision,_action:'done',_value:{}});if(r.error)summary+=' A revised answer remains in your queue.';}
    if(step.answerId){const r=await client.rpc('finance_assistant_update',{_id:step.answerId,_expected:step.answerRevision,_action:'done',_value:{}});if(r.error)summary+=' Your answer was used; review the original question before marking it handled.';}
   }
   const saved=await admin.from('finance_autopilot_work').update({status:'done',result:{...result,...(chosen.result?.retryAuthorizedAt?{previousAttempt:chosen.result.previousAttempt,retryAuthorizedAt:chosen.result.retryAuthorizedAt}:{})},summary:summary.slice(0,1800),updated_at:new Date().toISOString()}).eq('owner_id',owner).eq('id',chosen.id);if(saved.error)throw Error('The result could not be checkpointed. Resume uses its existing request ID.');workId='';return end('working',summary,plan.attention);
  }catch(e){
   const raw=e instanceof Error?e.message:'',message=/^(Your |The |This |Automatic |A |An |No |AI |Gmail|Email|Receipt|Select|Choose|Connect|Provider|Evidence|Assistant |Unable|Could not|Request)/.test(raw)?raw:'Automatic work could not finish. No automatic paid retry was made.';
-  if(admin&&owner&&/still running|was paused or settings changed/.test(message)){if(lease)await admin.rpc('finance_autopilot_end',{_owner:owner,_lease:lease,_status:'working',_summary:message,_attention:[]});return reply({status:'working',summary:message});}
+  if(admin&&owner&&/still running|was paused or settings changed|was paused or its lease expired/.test(message)){if(lease)await admin.rpc('finance_autopilot_end',{_owner:owner,_lease:lease,_status:'working',_summary:message,_attention:[]});return reply({status:'working',summary:message});}
+  const finishSession=async(outcome:string)=>{
+   const r=await admin.rpc('finance_autopilot_finish_budget',{_owner:owner,_lease:lease,_outcome:outcome,_summary:message,_attention:[]});
+   return r.error?reply({error:'Your budget session status could not be saved.'},500):reply({status:outcome,summary:message});
+  };
+  if(admin&&owner&&lease&&sessionId){
+   if(message==='Your AI budget session expired.')return await finishSession('expired');
+   if(message==='Your AI spending limit is set to zero.')return await finishSession('budget');
+   if(message==='Your AI dollar budget for this session cannot cover the next task.'){
+    if(workId){
+     const deferred=await admin.rpc('finance_autopilot_defer_budget_task',{_owner:owner,_lease:lease,_work:workId});
+     if(deferred.error)return reply({error:'Your deferred task could not be saved.'},500);
+     if(deferred.data){
+      const saved=await admin.rpc('finance_autopilot_end',{_owner:owner,_lease:lease,_status:'working',_summary:message,_attention:[]});
+      return saved.error?reply({error:'Your next task could not be scheduled.'},500):reply({status:'working',summary:message});
+     }
+    }
+    return await finishSession('budget');
+   }
+  }
   const cost = /^Your AI dollar budget cannot cover the next task \(maximum cost \$(\d+\.\d{6})\)\.$/.exec(message);
   if (admin && owner && lease && (cost || /^Your (request limit |AI credit )/.test(message))) {
    const creditCost = /^Your AI credit cannot cover the next task \(maximum cost \$(\d+\.\d{6})\)\.$/.exec(message);
@@ -169,12 +211,22 @@ serve(async req=>{
     if(advanced.error) return reply({error:'Your credit switch could not be checked. No paid retry was made.'},500);
     if(advanced.data===true)return reply({status:'working',summary:'Checking the next available credit.'});
    }
+   if(sessionId)return await finishSession(/^Your AI credit /.test(message)?'credit':'allowance');
    const saved = await admin.rpc('finance_autopilot_wait', {_owner:owner, _lease:lease, _required:required, _attention:[]});
    if (saved.error) return reply({error:'Your automatic restart could not be scheduled.'},500);
    if (/^Your AI credit /.test(message)) await admin.from('finance_autopilot_settings').update({summary:message}).eq('owner_id',owner).eq('status','limit');
    return reply({status:'limit'});
   }
-  if(admin&&owner){if(workId)await admin.from('finance_autopilot_work').update({status:'failed',summary:message.slice(0,1800),updated_at:new Date().toISOString()}).eq('owner_id',owner).eq('id',workId);if(lease)await admin.rpc('finance_autopilot_end',{_owner:owner,_lease:lease,_status:'error',_summary:message,_attention:[]});}
+  if(admin&&owner){
+   if(workId)await admin.from('finance_autopilot_work').update({status:'failed',summary:message.slice(0,1800),updated_at:new Date().toISOString()}).eq('owner_id',owner).eq('id',workId);
+   if(lease){
+    if(sessionId){
+     const current=await admin.from('finance_autopilot_settings').select('failure_count').eq('owner_id',owner).eq('lease',lease).maybeSingle();
+     if(current.data?.failure_count>=2)return await finishSession('error');
+    }
+    await admin.rpc('finance_autopilot_end',{_owner:owner,_lease:lease,_status:'error',_summary:message,_attention:[]});
+   }
+  }
   return reply({error:message},400);
  }
 });

@@ -1,8 +1,9 @@
 
 export const GMAIL_SCOPE='https://www.googleapis.com/auth/gmail.readonly';
 export const receiptQuery=(days:number,now=Date.now())=>{
- if(![30,90,365,1095].includes(days))throw Error('Choose a supported search window.');
- return 'after:'+Math.floor((now-days*86400000)/1000)+' {subject:receipt subject:invoice subject:order subject:purchase subject:"order confirmation" subject:"your order" subject:"payment confirmation" subject:itinerary subject:"e-ticket" subject:"flight confirmation" subject:"booking confirmation" subject:"reservation confirmation"} -in:spam -in:trash';
+ if(![0,30,90,365,1095].includes(days))throw Error('Choose a supported search window.');
+ const after=days===0?'':'after:'+Math.floor((now-days*86400000)/1000)+' ';
+ return after+'{subject:receipt subject:invoice subject:order subject:purchase subject:"order confirmation" subject:"your order" subject:"payment confirmation" subject:itinerary subject:"e-ticket" subject:"flight confirmation" subject:"booking confirmation" subject:"reservation confirmation"} -in:spam -in:trash';
 };
 export const url64=(bytes:Uint8Array)=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 export async function sha256(value:string){return url64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))));}

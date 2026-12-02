@@ -15,6 +15,12 @@ do $$declare c jsonb;stamp timestamptz;u uuid:='00000000-0000-0000-0000-00000000
  update finance_email_connections set lease=null,lease_until=null where owner_id=u;
  c:=finance_email_begin_sync(u,'after:2 subject:receipt',365,true);
  if c->>'sync_query'<>'after:2 subject:receipt' then raise exception 'Changed coverage did not backfill';end if;
+ update finance_email_connections set lease=null,lease_until=null where owner_id=u;
+ c:=finance_email_begin_sync(u,'subject:receipt',0,true);
+ if c->>'sync_query'<>'subject:receipt' then raise exception 'All history retained a date filter'; end if;
+ update finance_email_connections set last_synced_at=clock_timestamp(),sync_cursor=null,lease=null,lease_until=null where owner_id=u;
+ c:=finance_email_begin_sync(u,'subject:receipt',0,false);
+ if c->>'sync_query' not like 'after:% subject:receipt' then raise exception 'All history did not transition to incremental sync'; end if;
  update finance_email_connections set mailbox='changed@example.invalid' where owner_id=u;
  if exists(select 1 from finance_email_connections where owner_id=u and (completed_through is not null or completed_window_days is not null or sync_started_at is not null)) then raise exception 'New mailbox reused old progress';end if;
 end;$$;

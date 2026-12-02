@@ -54,7 +54,7 @@ serve(async req=>{
   const hashFor=async(version:number)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(JSON.stringify({version,task,sources}))))].map(n=>n.toString(16).padStart(2,'0')).join('');
   const authorize=async()=>{if(worker)await workerIdentity(req,admin);const p=await admin.rpc('finance_ai_authorize_task',{_owner:owner,_module:'transactions',_task:task});if(p.error||p.data.revision!==permission.data.revision)throw Error('Your AI settings changed. No receipt was sent.');};
   const inference=(batch:any[],hash:string,keys?:string[])=>assistantInference(admin,{
-   owner:owner!,requestId:b.requestId,hash,provider:b.provider,model:b.model,receiptKeys:keys,
+   owner:owner!,requestId:b.requestId,hash,provider:b.provider,model:b.model,receiptKeys:keys,workerLease:worker?.lease,
    input:JSON.stringify(batch.map((s,i)=>({source:i,text:s.text}))),beforeSend:authorize,
    instructions:keys?receiptInstructions:patternInstructions,schema:keys?receiptSchema:patternSchema,
    validate:parsed=>keys?checkReceiptBatch(parsed,batch):{patterns:validatePatterns(parsed,batch),provider:b.provider,model:b.model}
