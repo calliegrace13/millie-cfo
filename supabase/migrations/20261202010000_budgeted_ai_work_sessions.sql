@@ -47,7 +47,7 @@ end;$$;
 
 create function finance_open_ai_session(_owner uuid,_amount bigint,_kind text,_resume boolean) returns uuid language plpgsql security definer set search_path=public,pg_temp as $$
 declare c jsonb;b finance_ai_budgets;spent jsonb;s finance_autopilot_settings;session_id uuid;expiry date;begin
- if _owner is null or _amount is null or _amount<1 or _kind not in ('manual','expiry') or _amount>case when _kind='manual' then 25000000 else 95000000 end then raise exception 'Choose a valid session budget';end if;
+ if _owner is null or _amount is null or _amount<1 or _kind not in ('manual','expiry') or _amount>(case when _kind='manual' then 25000000 else 95000000 end) then raise exception 'Choose a valid session budget';end if;
  perform pg_advisory_xact_lock(hashtextextended('ai:'||_owner::text,0));
  if exists(select 1 from finance_ai_work_sessions where owner_id=_owner and status='active') then raise exception 'A dollar-budget session is already active';end if;
  select * into s from finance_autopilot_settings where owner_id=_owner for update;
@@ -140,7 +140,7 @@ declare prior finance_ai_receipt_runs;c finance_ai_connections;p finance_ai_pric
  if protect_credit and (credit is null or (credit->>'expired')::boolean or (credit->>'remainingMicros')::bigint<reserve+5000000) then
   raise exception 'Your AI dollar budget cannot cover the next task (maximum cost $%).',to_char(reserve/1000000.0,'FM9999990.000000');
  end if;
- if credit is null and exists(select 1 from finance_ai_settings where owner_id=_owner and credits_first) then raise exception 'Your AI credit is not recorded for this provider. Automatic mode uses tracked credits only';end if;
+ if credit is null and (exists(select 1 from finance_ai_settings where owner_id=_owner and credits_first) or exists(select 1 from finance_openai_credit_plan where owner_id=_owner and enabled)) then raise exception 'Your AI credit is not recorded for this provider. Automatic mode uses tracked credits only';end if;
  if credit is not null then
   if (credit->>'expired')::boolean then raise exception 'Your AI credit has expired. Update Models & credits or switch providers';end if;
   if (credit->>'remainingMicros')::bigint<reserve then raise exception 'Your AI credit cannot cover the next task (maximum cost $%).',to_char(reserve/1000000.0,'FM9999990.000000');end if;
@@ -158,6 +158,62 @@ declare prior finance_ai_receipt_runs;c finance_ai_connections;p finance_ai_pric
  return jsonb_build_object('id',run,'status','new','provider',c.provider,'model',c.model,'credential',c.credential,'reservedMicros',reserve);
 end;$$;
 
+create or replace function finance_ai_credit_pick(_owner uuid) returns text language sql stable security definer set search_path=public,pg_temp as $
+ select c.provider from finance_ai_connections c join finance_ai_credits g using(owner_id,provider)
+ join finance_ai_prices p on p.provider=c.provider and p.model=c.model and p.valid_until>now()
+ left join finance_ai_settings s on s.owner_id=c.owner_id
+ where c.owner_id=_owner and now()<(g.expires_on+1)::timestamp at time zone 'UTC'
+ and (finance_ai_credit_status(c.owner_id,c.provider)->>'remainingMicros')::bigint>=greatest(1,g.blocked_required_micros)+case when c.provider='openai' and exists(select 1 from finance_openai_credit_plan p where p.owner_id=_owner and p.enabled) then 5000000 else 0 end
+ order by g.expires_on,(c.provider is not distinct from s.active_provider) desc,c.provider limit 1;
+$;
+
+create or replace function finance_ai_next_window(_owner uuid, _required bigint) returns timestamptz
+language plpgsql stable security definer set search_path=public,pg_temp as $
+declare
+  cap integer; cap_enabled boolean; credit jsonb; active text; floor_micros bigint:=0;
+  due timestamptz := now();
+  slot timestamptz;
+  budget finance_ai_budgets;
+  spent jsonb;
+begin
+  if exists(select 1 from finance_ai_settings where owner_id=_owner and credits_first) then
+   active:=finance_ai_credit_pick(_owner);
+   if active is null then return 'infinity';end if;
+  else select active_provider into active from finance_ai_settings where owner_id=_owner;end if;
+  select c.request_limit,c.request_limit_enabled into cap,cap_enabled from finance_ai_connections c
+    join finance_ai_settings s on s.owner_id=c.owner_id 
+    where c.owner_id=_owner and c.provider=active;
+  credit:=finance_ai_credit_status(_owner,active);
+  if exists(select 1 from finance_openai_credit_plan where owner_id=_owner and enabled) then
+   if credit is null then return 'infinity';end if;
+   if active='openai' then floor_micros:=5000000;end if;
+  end if;
+  if credit is not null and ((credit->>'expired')::boolean or (credit->>'remainingMicros')::bigint<greatest(1,_required)+floor_micros) then return 'infinity';end if;
+  if cap is null or cap < 1 then return 'infinity'; end if;
+  if cap_enabled then
+  select started_at + interval '24 hours' into slot from finance_ai_receipt_runs
+    where owner_id=_owner and started_at > now()-interval '24 hours'
+    order by started_at desc offset (cap-1) limit 1;
+  due := greatest(due,slot);
+  end if;
+  if _required > 0 then
+    select * into budget from finance_ai_budgets where owner_id=_owner;
+    spent := finance_ai_spending(_owner);
+    if (spent->>'held')::bigint+_required > least(coalesce(budget.daily_micros,1000000),coalesce(budget.monthly_micros,5000000)) then
+      return 'infinity';
+    end if;
+    if (spent->>'day')::bigint+_required > coalesce(budget.daily_micros,1000000) then
+      due := greatest(due,(date_trunc('day',now() at time zone 'UTC')+interval '1 day') at time zone 'UTC');
+    end if;
+    if (spent->>'month')::bigint+_required > coalesce(budget.monthly_micros,5000000) then
+      due := greatest(due,(date_trunc('month',now() at time zone 'UTC')+interval '1 month') at time zone 'UTC');
+    end if;
+  end if;
+  return due;
+end;$;
+
+create trigger finance_credit_plan_window_changed after insert or update on finance_openai_credit_plan for each row execute function finance_ai_credit_window_changed();
+
 -- Catch-up uses the same scheduler, planner, permissions, and work journal.
 -- It is explicitly opt-in, only for already-running unified workflows, once
 -- per recorded expiry, and never starts a new cycle on an assumed grant.
@@ -166,6 +222,7 @@ create function finance_dispatch_autopilot() returns integer language plpgsql se
 declare p record;c jsonb;amount bigint;spent jsonb;expiry date;begin
  for p in select a.owner_id,b.monthly_micros from finance_openai_credit_plan g join finance_autopilot_settings a using(owner_id) join finance_ai_budgets b using(owner_id)
  where g.enabled and a.enabled and a.background_enabled and a.workflow_scope='all_enabled' and a.failure_count<3
+ and a.status in ('ready','working','limit','error')
  and coalesce(a.lease_until,'-infinity')<clock_timestamp()
  and not exists(select 1 from finance_ai_work_sessions w where w.owner_id=a.owner_id and w.status='active') limit 5
  loop
